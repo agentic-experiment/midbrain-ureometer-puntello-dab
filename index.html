@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>midbrain-ureometer-puntello-dab</title>
+<style>
+  :root{
+    --bg:#070a0f;
+    --chrome:#c7d3e0;
+    --chrome-dim:#5c6a7c;
+    --halo:#1a2230;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    background:radial-gradient(120% 120% at 50% 35%, var(--halo) 0%, var(--bg) 60%);
+    color:var(--chrome);
+    font-family:ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;
+    overflow:hidden;
+    -webkit-font-smoothing:antialiased;
+  }
+  #stage{position:fixed;inset:0;display:block;cursor:crosshair}
+  .panel{
+    position:fixed;
+    bottom:22px;
+    left:22px;
+    right:22px;
+    display:flex;
+    flex-wrap:wrap;
+    gap:18px 34px;
+    align-items:flex-end;
+    padding:16px 20px 14px;
+    background:rgba(10,14,20,.62);
+    border:1px solid rgba(199,211,224,.10);
+    border-radius:14px;
+    backdrop-filter:blur(8px);
+    -webkit-backdrop-filter:blur(8px);
+    box-shadow:0 8px 40px rgba(0,0,0,.45);
+    user-select:none;
+  }
+  .cell{display:flex;flex-direction:column;gap:6px}
+  .lbl{
+    font-size:10px;
+    letter-spacing:.22em;
+    text-transform:uppercase;
+    color:var(--chrome-dim);
+  }
+  .dial{position:relative;width:96px;height:96px}
+  .dial svg{width:100%;height:100%;display:block}
+  .read-fixed{font-size:18px;letter-spacing:.06em;color:var(--chrome);font-variant-numeric:tabular-nums}
+  .read-fixed small{font-size:9px;color:var(--chrome-dim)}
+  .counter{font-size:15px;letter-spacing:.1em;color:var(--chrome);font-variant-numeric:tabular-nums}
+  .bars{display:flex;gap:4px;align-items:flex-end;height:24px}
+  .bars i{
+    width:5px;
+    border-radius:2px;
+    background:linear-gradient(to top, var(--accent,#7bd0ff), transparent);
+    box-shadow:0 0 6px var(--accent,#7bd0ff);
+    transition:height .18s ease;
+  }
+  .knob{display:flex;align-items:center;gap:8px}
+  .knob button{
+    background:rgba(199,211,224,.06);
+    border:1px solid rgba(199,211,224,.18);
+    color:var(--chrome);
+    height:26px;min-width:26px;
+    border-radius:7px;
+    font:inherit;font-size:13px;
+    cursor:pointer;
+  }
+  .knob button.narrow{width:24px}
+  .knob button:hover{background:rgba(199,211,224,.16);border-color:rgba(199,211,224,.4)}
+  .hint{margin-left:auto;align-self:center;font-size:10px;letter-spacing:.18em;color:var(--chrome-dim);text-transform:uppercase;opacity:.7}
+  .big{font-size:36px;letter-spacing:.04em;font-weight:100}
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+
+<div class="panel" aria-label="ureometer control panel">
+  <div class="cell" id="dialCell">
+    <span class="lbl">Signal</span>
+    <div class="dial">
+      <svg viewBox="0 0 100 100" id="dialSvg">
+        <circle cx="50" cy="50" r="42" fill="none" stroke="rgba(199,211,224,.16)" stroke-width="1"/>
+        <g id="tick" stroke="rgba(199,211,224,.28)" stroke-width="1"></g>
+        <line id="needle" x1="50" y1="50" x2="50" y2="12" stroke="var(--accent,#7bd0ff)" stroke-width="1.5"/>
+        <circle cx="50" cy="50" r="3" fill="var(--accent,#7bd0ff)"/>
+      </svg>
+    </div>
+  </div>
+
+  <div class="cell">
+    <span class="lbl">Field Luminance</span>
+    <span class="big" id="fieldVal">0.00</span>
+  </div>
+
+  <div class="cell">
+    <span class="lbl">Dabs in circulation</span>
+    <span class="counter" id="countVal">0</span>
+    <div class="bars" id="bars"></div>
+  </div>
+
+  <div class="cell">
+    <span class="lbl">Channel</span>
+    <div class="knob">
+      <button class="narrow" onclick="channel(-1)">&laquo;</button>
+      <span id="chanName">Cyan</span>
+      <button class="narrow" onclick="channel(1)">&raquo;</button>
+    </div>
+  </div>
+
+  <div class="cell">
+    <span class="lbl">Gain</span>
+    <div class="knob">
+      <button class="narrow" onclick="gain(-1)">&#8722;</button>
+      <span id="gainName">1.0</span>
+      <button class="narrow" onclick="gain(1)">+</button>
+    </div>
+  </div>
+
+  <div class="cell">
+    <span class="lbl">Decay</span>
+    <div class="knob">
+      <button class="narrow" onclick="decay(-1)">&#8722;</button>
+      <span id="decayName">0.985</span>
+      <button class="narrow" onclick="decay(1)">+</button>
+    </div>
+  </div>
+
+  <div class="hint">move the pointer to think &mdash; click to dab</div>
+</div>
+
+<script>
+"use strict";
+
+// ---------- tuning ----------
+let gainK = 1.0;
+let decayRate = 0.985;
+const channels = [
+  ["Cyan",   "#7bd0ff", "#c8ecff"],
+  ["Violet", "#b48cff", "#e6d9ff"],
+  ["Iris",   "#9be8d8", "#eafff9"],
+  ["Fume",   "#ff9e9e", "#ffe3e3"],
+];
+let chan = 0;
+const accent = () => channels[chan][1];
+
+// ---------- canvas ----------
+const stage = document.getElementById("stage");
+const ctx = stage.getContext("2d", { alpha: true });
+let W = 0, H = 0, dpr = 1;
+
+function resize(){
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  W = stage.clientWidth;
+  H = stage.clientHeight;
+  stage.width = Math.floor(W * dpr);
+  stage.height = Math.floor(H * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = "#070a0f";
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = "#0b111a";
+  ctx.fillRect(0, 0, W, H);
+}
+window.addEventListener("resize", resize);
+resize();
+
+// ---------- particle field ----------
+const MAX = 9000;
+// typed array particle pool
+const px = new Float32Array(MAX);
+const py = new Float32Array(MAX);
+const pa = new Float32Array(MAX);   // alpha 0..1
+const cs = new Float32Array(MAX);   // size
+let head = 0;
+let live = 0;
+let totalDabs = 0;
+
+let lastX = W / 2, lastY = H / 2, moved = 0;
+
+function dab(x, y, n, vigor){
+  for (let k = 0; k < n; k++){
+    const i = head; head = (head + 1) % MAX;
+    const jitter = Math.random() < 0.5;
+    const spread = 14 * vigor;
+    const ox = (Math.random() - 0.5) * 2 * spread;
+    const oy = (Math.random() - 0.5) * 2 * spread;
+    // cluster dabs more tightly with jitter to feel like a brushing dab
+    const t = jitter ? 0.4 : 1;
+    px[i] = x + ox * t;
+    py[i] = y + oy * t;
+    pa[i] = 0.15 + Math.random() * 0.7;
+    cs[i] = 0.6 + Math.random() * 2.4;
+    totalDabs++;
+  }
+}
+
+function resizePoolShadow(){ /* MAX fixed */ }
+
+// pointer traffic = the midbrain is "thinking"
+window.addEventListener("pointermove", (e) => {
+  const x = e.clientX, y = e.clientY;
+  const dx = x - lastX, dy = y - lastY;
+  const dist = Math.hypot(dx, dy);
+  moved = dist;
+  if (dist > 1){
+    dab(x, y, Math.min(40, Math.round(dist * 0.6 * gainK)), 1);
+    lastX = x; lastY = y;
+  }
+});
+
+window.addEventListener("pointerdown", (e) => {
+  dab(e.clientX, e.clientY, Math.round(90 * gainK), 2.2);
+});
+
+// ---------- render ----------
+let fieldLum = 0;
+
+function draw(){
+  // fade: each dab decays toward dark
+  ctx.globalCompositeOperation = "destination-out";
+  ctx.globalAlpha = 1 - decayRate + 0.015; // subtle ground glow persists
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.globalCompositeOperation = "lighter";
+  const [c1, c2] = channels[chan].slice(1);
+  live = 0;
+  let lum = 0;
+
+  for (let i = 0; i < MAX; i++){
+    const a = pa[i];
+    if (a <= 0.02) continue;
+    pa[i] = a * decayRate;
+    const t = pa[i];
+    ctx.fillStyle = t > 0.55 ? c1 : c2;
+    ctx.globalAlpha = t;
+    ctx.beginPath();
+    ctx.arc(px[i], py[i], cs[i], 0, 6.2832);
+    ctx.fill();
+    lum += t;
+    live++;
+  }
+
+  const targetLum = Math.min(1, lum / (MAX * 0.35));
+  fieldLum += (targetLum - fieldLum) * 0.1;
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
+}
+
+// ---------- instruments ----------
+const needle = document.getElementById("needle");
+const tick = document.getElementById("tick");
+const fieldVal = document.getElementById("fieldVal");
+const countVal = document.getElementById("countVal");
+const bars = document.getElementById("bars");
+const chanName = document.getElementById("chanName");
+const gainName = document.getElementById("gainName");
+const decayName = document.getElementById("decayName");
+
+for (let i = 0; i < 12; i++){
+  const ang = (i / 12) * Math.PI * 2;
+  const x1 = 50 + Math.cos(ang) * 40;
+  const y1 = 50 + Math.sin(ang) * 40;
+  const x2 = 50 + Math.cos(ang) * 35;
+  const y2 = 50 + Math.sin(ang) * 35;
+  const l = document.createElementNS("http://www.w3.org/2000/svg", "line");
+  l.setAttribute("x1", x1); l.setAttribute("y1", y1);
+  l.setAttribute("x2", x2); l.setAttribute("y2", y2);
+  tick.appendChild(l);
+}
+
+// signal dial needle (document.documentElement | reads motion)
+let dialSmooth = 0.5;
+function updDial(dt){
+  dialSmooth += ((Math.min(1, moved * 0.02) - dialSmooth)) * (1 - Math.pow(0.2, dt));
+  const deg = -120 + dialSmooth * 240;
+  needle.setAttribute("transform", `rotate(${deg} 50 50)`);
+  moved *= 0.5; // relax
+}
+
+let channelSmooth = 0;
+const barsEls = [];
+for (let i = 0; i < 14; i++){ const b = document.createElement("i"); bars.appendChild(b); barsEls.push(b); }
+
+// ---------- control handlers ----------
+function refreshLabels(){
+  chanName.textContent = channels[chan][0];
+  gainName.textContent = gainK.toFixed(1);
+  decayName.textContent = decayRate.toFixed(3);
+  document.documentElement.style.setProperty("--accent", accent());
+}
+function channel(d){
+  chan = (chan + d + channels.length) % channels.length;
+  refreshLabels();
+}
+function gain(d){
+  gainK = Math.max(0.2, Math.min(4, gainK + d * 0.2));
+  refreshLabels();
+}
+function decay(d){
+  decayRate = Math.max(0.9, Math.min(0.999, decayRate + d * 0.005));
+  refreshLabels();
+}
+refreshLabels();
+
+// ---------- loop ----------
+let lastT = performance.now();
+function frame(t){
+  let dt = (t - lastT) / 1000; lastT = t;
+  draw();
+  updDial(dt);
+
+  fieldVal.textContent = fieldLum.toFixed(2);
+  countVal.textContent = live.toLocaleString();
+
+  channelSmooth += (fieldLum - channelSmooth) * 0.05;
+  for (let i = 0; i < barsEls.length; i++){
+    const h = Math.max(0, Math.min(1, channelSmooth + Math.sin(t * 0.0022 + i * 0.9) * 0.08 - i / barsEls.length * 0.3));
+    barsEls[i].style.height = (h * 100) + "%";
+  }
+
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
